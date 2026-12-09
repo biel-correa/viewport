@@ -377,8 +377,14 @@ export class RdpCanvasStream {
       if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
       e.preventDefault();
       const { x, y } = this.getRemoteCoords(e);
-      const delta = Math.round(e.deltaY * -1);
-      this.ws.send(JSON.stringify({ type: 'wheel', x, y, delta }));
+      const deltaY = Math.max(-256, Math.min(255, Math.round(e.deltaY * -1)));
+      if (deltaY !== 0) {
+        this.ws.send(JSON.stringify({ type: 'wheel', x, y, delta: deltaY, horizontal: false }));
+      }
+      const deltaX = Math.max(-256, Math.min(255, Math.round(e.deltaX)));
+      if (deltaX !== 0) {
+        this.ws.send(JSON.stringify({ type: 'wheel', x, y, delta: deltaX, horizontal: true }));
+      }
     }, { passive: false, signal: this.abortController.signal });
 
     const releaseAltModifiers = () => {

@@ -2,8 +2,8 @@ use std::sync::Arc;
 use egui::{Color32, ColorImage, Event, PointerButton, Rect, Response, Sense, TextureOptions, Ui, Vec2};
 use viewport_core::{SessionHandle, SessionId, SessionManager, SessionStatus};
 use viewport_input::{
-    local_to_remote_coords, mouse_button_event, mouse_move_event, mouse_wheel_event,
-    scancode_to_event, MouseButton,
+    local_to_remote_coords, mouse_button_event, mouse_hwheel_event, mouse_move_event,
+    mouse_wheel_event, scancode_to_event, MouseButton,
 };
 
 use crate::keymap::egui_key_to_scancode;
@@ -201,16 +201,31 @@ impl SessionView {
                         }
                     }
 
-                    // Mouse wheel
+                    // Mouse wheel (vertical & horizontal)
                     let scroll_delta_y = i.raw_scroll_delta.y;
                     if scroll_delta_y.abs() > 0.0 {
                         let units = (scroll_delta_y * 10.0).clamp(-256.0, 255.0) as i16;
-                        let sm = Arc::clone(session_manager);
-                        let sid = self.id;
-                        let evt = mouse_wheel_event(rx, ry, units);
-                        tokio_handle.spawn(async move {
-                            sm.send_input(sid, evt).await;
-                        });
+                        if units != 0 {
+                            let sm = Arc::clone(session_manager);
+                            let sid = self.id;
+                            let evt = mouse_wheel_event(rx, ry, units);
+                            tokio_handle.spawn(async move {
+                                sm.send_input(sid, evt).await;
+                            });
+                        }
+                    }
+
+                    let scroll_delta_x = i.raw_scroll_delta.x;
+                    if scroll_delta_x.abs() > 0.0 {
+                        let units = (-scroll_delta_x * 10.0).clamp(-256.0, 255.0) as i16;
+                        if units != 0 {
+                            let sm = Arc::clone(session_manager);
+                            let sid = self.id;
+                            let evt = mouse_hwheel_event(rx, ry, units);
+                            tokio_handle.spawn(async move {
+                                sm.send_input(sid, evt).await;
+                            });
+                        }
                     }
                 });
             }

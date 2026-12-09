@@ -79,6 +79,18 @@ pub fn mouse_wheel_event(x: u16, y: u16, units: i16) -> FastPathInputEvent {
     })
 }
 
+/// Creates a horizontal wheel scroll `FastPathInputEvent`.
+/// Positive units scroll right; negative units scroll left (MS-RDPBCGR 2.2.8.1.1.3.1.1.3).
+pub fn mouse_hwheel_event(x: u16, y: u16, units: i16) -> FastPathInputEvent {
+    let clamped_units = units.clamp(-256, 255);
+    FastPathInputEvent::MouseEvent(MousePdu {
+        flags: PointerFlags::HORIZONTAL_WHEEL,
+        number_of_wheel_rotation_units: clamped_units,
+        x_position: x,
+        y_position: y,
+    })
+}
+
 /// Calculates the remote desktop (x, y) coordinates given the local click position
 /// within an UI rectangle, maintaining proper aspect ratio and scaling.
 pub fn local_to_remote_coords(
@@ -194,6 +206,27 @@ mod tests {
                 assert_eq!(pdu.number_of_wheel_rotation_units, 120);
             }
             _ => panic!("Expected mouse wheel event"),
+        }
+
+        let m_hwheel_right = mouse_hwheel_event(100, 200, 120);
+        match m_hwheel_right {
+            FastPathInputEvent::MouseEvent(pdu) => {
+                assert!(pdu.flags.contains(PointerFlags::HORIZONTAL_WHEEL));
+                assert!(!pdu.flags.contains(PointerFlags::VERTICAL_WHEEL));
+                assert_eq!(pdu.number_of_wheel_rotation_units, 120);
+                assert_eq!(pdu.x_position, 100);
+                assert_eq!(pdu.y_position, 200);
+            }
+            _ => panic!("Expected horizontal mouse wheel event"),
+        }
+
+        let m_hwheel_clamped = mouse_hwheel_event(50, 60, -500);
+        match m_hwheel_clamped {
+            FastPathInputEvent::MouseEvent(pdu) => {
+                assert!(pdu.flags.contains(PointerFlags::HORIZONTAL_WHEEL));
+                assert_eq!(pdu.number_of_wheel_rotation_units, -256);
+            }
+            _ => panic!("Expected clamped horizontal mouse wheel event"),
         }
     }
 }

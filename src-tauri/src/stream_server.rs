@@ -4,8 +4,8 @@ use std::sync::Arc;
 use futures_util::{SinkExt, StreamExt};
 use viewport_core::{DamageRegion, SessionId, SessionManager, SharedFrameBuffer};
 use viewport_input::{
-    mouse_button_event, mouse_move_event, mouse_wheel_event, scancode_to_event, unicode_to_event,
-    MouseButton, Scancode,
+    mouse_button_event, mouse_hwheel_event, mouse_move_event, mouse_wheel_event,
+    scancode_to_event, unicode_to_event, MouseButton, Scancode,
 };
 use serde::{Deserialize, Serialize};
 use tokio::net::TcpListener;
@@ -25,7 +25,13 @@ enum ClientInputMessage {
         y: u16,
     },
     #[serde(rename = "wheel")]
-    Wheel { x: u16, y: u16, delta: i16 },
+    Wheel {
+        x: u16,
+        y: u16,
+        delta: i16,
+        #[serde(default)]
+        horizontal: bool,
+    },
     #[serde(rename = "key")]
     Key {
         scancode: u8,
@@ -174,9 +180,20 @@ async fn handle_connection(
                                 let evt = mouse_button_event(mb, down, x, y);
                                 sm_input.send_input(session_id, evt).await;
                             }
-                            ClientInputMessage::Wheel { x, y, delta } => {
-                                let evt = mouse_wheel_event(x, y, delta);
-                                sm_input.send_input(session_id, evt).await;
+                            ClientInputMessage::Wheel {
+                                x,
+                                y,
+                                delta,
+                                horizontal,
+                            } => {
+                                if delta != 0 {
+                                    let evt = if horizontal {
+                                        mouse_hwheel_event(x, y, delta)
+                                    } else {
+                                        mouse_wheel_event(x, y, delta)
+                                    };
+                                    sm_input.send_input(session_id, evt).await;
+                                }
                             }
                             ClientInputMessage::Key {
                                 scancode,
