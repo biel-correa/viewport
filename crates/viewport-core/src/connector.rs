@@ -18,6 +18,7 @@ use tokio::net::TcpStream;
 use tokio::sync::mpsc;
 use tracing::info;
 
+use crate::audio::{monotonic_clock, PreferredRdpsndBackend};
 use crate::camera::MacCameraBackend;
 use crate::clipboard::MacClipboardBackend;
 use crate::config::RdpConfig;
@@ -193,8 +194,9 @@ pub async fn establish_connection(
 
     if config.enable_audio {
         info!("Registering RDPSND audio playback dynamic channels (AUDIO_PLAYBACK_DVC / AUDIO_PLAYBACK_LOSSY_DVC)");
-        let playback_backend = ironrdp_rdpsnd_native::cpal::RdpsndBackend::new();
-        let dvc_state = ironrdp_rdpsnd::client::RdpsndDvcState::new(Box::new(playback_backend));
+        let playback_backend = PreferredRdpsndBackend::new();
+        let dvc_state = ironrdp_rdpsnd::client::RdpsndDvcState::new(Box::new(playback_backend))
+            .with_clock(monotonic_clock());
 
         let dvc_state_rel = dvc_state.clone();
         drdynvc = drdynvc.with_dynamic_channel_factory(
@@ -272,8 +274,9 @@ pub async fn establish_connection(
 
     if config.enable_audio {
         info!("Registering RDPSND audio playback static channel");
-        let playback_backend = ironrdp_rdpsnd_native::cpal::RdpsndBackend::new();
-        let rdpsnd = ironrdp_rdpsnd::client::Rdpsnd::new(Box::new(playback_backend));
+        let playback_backend = PreferredRdpsndBackend::new();
+        let rdpsnd = ironrdp_rdpsnd::client::Rdpsnd::new(Box::new(playback_backend))
+            .with_clock(monotonic_clock());
         connector = connector.with_static_channel(InitializedChannel(rdpsnd));
     }
 

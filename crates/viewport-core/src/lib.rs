@@ -3,6 +3,7 @@
 //! Provides the core RDP connection state machines, session management,
 //! and protocol message routing.
 
+pub mod audio;
 pub mod camera;
 pub mod clipboard;
 pub mod config;
