@@ -96,9 +96,7 @@ impl CliprdrBackend for MacClipboardBackend {
     fn on_request_format_list(&mut self) {
         self.record_local_write();
         let formats = available_local_formats();
-        if !formats.is_empty() {
-            let _ = self.tx.send(ClipboardMessage::SendInitiateCopy(formats));
-        }
+        let _ = self.tx.send(ClipboardMessage::SendInitiateCopy(formats));
     }
 
     fn on_process_negotiated_capabilities(&mut self, capabilities: ClipboardGeneralCapabilityFlags) {
@@ -345,5 +343,28 @@ mod tests {
         let (w, h, decoded) = png_to_rgba(&encoded).expect("decode png");
         assert_eq!((w, h), (2, 1));
         assert_eq!(decoded, pixels);
+    }
+
+    #[test]
+    fn test_on_request_format_list_always_sends_initiate_copy() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let mut backend = MacClipboardBackend::new(tx, Arc::new(AtomicI64::new(0)));
+        backend.on_request_format_list();
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(ClipboardMessage::SendInitiateCopy(_))
+        ));
+    }
+
+    #[test]
+    fn test_cliprdr_initiate_copy_empty_sends_init_pdus() {
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let backend = Box::new(MacClipboardBackend::new(tx, Arc::new(AtomicI64::new(0))));
+        let mut client = ironrdp_cliprdr::CliprdrClient::new(backend);
+        let messages = client
+            .initiate_copy(&[])
+            .expect("empty initial format list should succeed");
+        let raw: Vec<ironrdp_svc::SvcMessage> = messages.into();
+        assert!(!raw.is_empty(), "expected Capabilities, TemporaryDirectory, and FormatList PDUs");
     }
 }
