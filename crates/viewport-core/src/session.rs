@@ -10,17 +10,90 @@ use ironrdp_displaycontrol::pdu::MonitorLayoutEntry;
 use ironrdp_graphics::image_processing::PixelFormat;
 use ironrdp_pdu::geometry::InclusiveRectangle;
 use ironrdp_pdu::input::fast_path::FastPathInputEvent;
-use ironrdp_pdu::input::mouse::PointerFlags;
+use ironrdp_pdu::input::mouse::{MousePdu, PointerFlags};
 use ironrdp_session::image::DecodedImage;
 use ironrdp_session::{ActiveStage, ActiveStageBuilder, ActiveStageOutput};
 use ironrdp_svc::{SvcMessage, SvcProcessorMessages};
 use ironrdp_tokio::FramedWrite;
 use tokio::sync::{mpsc, watch, Notify, RwLock};
-use tracing::{error, info, warn};
+use tracing::{debug, error, info, warn};
 
 use crate::clipboard::poll_local_clipboard_change;
 use crate::config::RdpConfig;
 use crate::connector::{establish_connection, InitializedChannel};
+
+/// Idle duration before an Anti-AFK cursor nudge is sent.
+pub const ANTI_AFK_IDLE_SECS: u64 = 60;
+const ANTI_AFK_RETURN_DELAY_MS: u64 = 50;
+
+/// Computes the two-step 1-pixel nudge coordinates `(away, return)` for Anti-AFK.
+/// Uses right-then-left at `x == 0` to avoid underflow / no-op movement.
+pub fn compute_anti_afk_nudge(
+    last_pos: Option<(u16, u16)>,
+    width: u16,
+    height: u16,
+) -> Option<((u16, u16), (u16, u16))> {
+    if width < 2 || height == 0 {
+        return None;
+    }
+
+    let max_x = width - 1;
+    let max_y = height - 1;
+    let (raw_x, raw_y) = last_pos.unwrap_or((width / 2, height / 2));
+    let x = raw_x.min(max_x);
+    let y = raw_y.min(max_y);
+
+    if x > 0 {
+        Some(((x - 1, y), (x, y)))
+    } else {
+        Some(((1, y), (0, y)))
+    }
+}
+
+fn update_mouse_button_state(flags: PointerFlags, down_count: &mut u8) {
+    let is_button_event = flags.intersects(
+        PointerFlags::LEFT_BUTTON | PointerFlags::RIGHT_BUTTON | PointerFlags::MIDDLE_BUTTON_OR_WHEEL,
+    );
+    if !is_button_event {
+        return;
+    }
+    if flags.contains(PointerFlags::DOWN) {
+        *down_count = down_count.saturating_add(1);
+    } else {
+        *down_count = down_count.saturating_sub(1);
+    }
+}
+
+async fn send_synthetic_mouse_move(
+    active_stage: &mut ActiveStage,
+    decoded_image: &mut DecodedImage,
+    framed: &mut ironrdp_tokio::TokioFramed<crate::connector::RdpStream>,
+    x: u16,
+    y: u16,
+) {
+    let event = FastPathInputEvent::MouseEvent(MousePdu {
+        flags: PointerFlags::MOVE,
+        number_of_wheel_rotation_units: 0,
+        x_position: x,
+        y_position: y,
+    });
+    match active_stage.process_fastpath_input(decoded_image, &[event]) {
+        Ok(outputs) => {
+            for out in outputs {
+                if let ActiveStageOutput::ResponseFrame(pdu_bytes) = out {
+                    if !pdu_bytes.is_empty() {
+                        if let Err(e) = framed.write_all(&pdu_bytes).await {
+                            warn!("Failed to send Anti-AFK mouse move PDU: {:?}", e);
+                        }
+                    }
+                }
+            }
+        }
+        Err(e) => {
+            warn!("Failed to encode Anti-AFK mouse move PDU: {:?}", e);
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy)]
 pub struct DamageRegion {
@@ -199,6 +272,7 @@ impl RdpSession {
         mut input_rx: mpsc::Receiver<FastPathInputEvent>,
         mut resize_rx: mpsc::Receiver<(u16, u16)>,
         mut shutdown_rx: watch::Receiver<bool>,
+        mut anti_afk_rx: watch::Receiver<bool>,
         event_tx: mpsc::Sender<SessionEvent>,
     ) -> Result<()> {
         if *shutdown_rx.borrow() {
@@ -277,6 +351,16 @@ impl RdpSession {
         };
         let mut clip_poll_interval = tokio::time::interval(tokio::time::Duration::from_millis(250));
         let mut clip_timeout_interval = tokio::time::interval(tokio::time::Duration::from_secs(5));
+
+        let mut last_input_at = tokio::time::Instant::now();
+        let mut last_mouse_pos: Option<(u16, u16)> = None;
+        let mut mouse_buttons_down: u8 = 0;
+        let mut pending_return_pos: Option<(u16, u16)> = None;
+        let mut anti_afk_interval = tokio::time::interval(tokio::time::Duration::from_secs(1));
+        anti_afk_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let anti_afk_return_sleep =
+            tokio::time::sleep(tokio::time::Duration::from_millis(ANTI_AFK_RETURN_DELAY_MS));
+        tokio::pin!(anti_afk_return_sleep);
 
         loop {
             tokio::select! {
@@ -479,6 +563,8 @@ impl RdpSession {
 
                 // Process outgoing user input events (batched & coalesced)
                 Some(first_input) = input_rx.recv() => {
+                    last_input_at = tokio::time::Instant::now();
+                    pending_return_pos = None;
                     input_batch.clear();
                     input_batch.push(first_input);
 
@@ -501,6 +587,13 @@ impl RdpSession {
                             if input_batch.len() >= 64 {
                                 break;
                             }
+                        }
+                    }
+
+                    for evt in &input_batch {
+                        if let FastPathInputEvent::MouseEvent(p) = evt {
+                            last_mouse_pos = Some((p.x_position, p.y_position));
+                            update_mouse_button_state(p.flags, &mut mouse_buttons_down);
                         }
                     }
 
@@ -579,6 +672,55 @@ impl RdpSession {
                                 }
                             }
                             Err(e) => warn!("Clipboard timeout cleanup failed: {:?}", e),
+                        }
+                    }
+                }
+
+                Ok(()) = anti_afk_rx.changed() => {
+                    if *anti_afk_rx.borrow() {
+                        last_input_at = tokio::time::Instant::now();
+                    } else {
+                        pending_return_pos = None;
+                    }
+                }
+
+                _ = &mut anti_afk_return_sleep, if pending_return_pos.is_some() => {
+                    if let Some((x2, y2)) = pending_return_pos.take() {
+                        send_synthetic_mouse_move(
+                            &mut active_stage,
+                            &mut decoded_image,
+                            &mut framed,
+                            x2,
+                            y2,
+                        )
+                        .await;
+                        last_mouse_pos = Some((x2, y2));
+                        last_input_at = tokio::time::Instant::now();
+                        debug!("Anti-AFK nudge completed at ({}, {})", x2, y2);
+                    }
+                }
+
+                _ = anti_afk_interval.tick(), if *anti_afk_rx.borrow() && pending_return_pos.is_none() && mouse_buttons_down == 0 => {
+                    if last_input_at.elapsed() >= tokio::time::Duration::from_secs(ANTI_AFK_IDLE_SECS) {
+                        if let Some(((x1, y1), (x2, y2))) = compute_anti_afk_nudge(
+                            last_mouse_pos,
+                            decoded_image.width(),
+                            decoded_image.height(),
+                        ) {
+                            send_synthetic_mouse_move(
+                                &mut active_stage,
+                                &mut decoded_image,
+                                &mut framed,
+                                x1,
+                                y1,
+                            )
+                            .await;
+                            pending_return_pos = Some((x2, y2));
+                            anti_afk_return_sleep.as_mut().reset(
+                                tokio::time::Instant::now()
+                                    + tokio::time::Duration::from_millis(ANTI_AFK_RETURN_DELAY_MS),
+                            );
+                            last_input_at = tokio::time::Instant::now();
                         }
                     }
                 }
@@ -689,4 +831,70 @@ fn read_socket_rtt_ms(framed: &ironrdp_tokio::TokioFramed<crate::connector::RdpS
 #[cfg(not(target_os = "macos"))]
 fn read_socket_rtt_ms(_framed: &ironrdp_tokio::TokioFramed<crate::connector::RdpStream>) -> Option<u32> {
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_compute_anti_afk_nudge_interior() {
+        assert_eq!(
+            compute_anti_afk_nudge(Some((500, 300)), 1920, 1080),
+            Some(((499, 300), (500, 300)))
+        );
+    }
+
+    #[test]
+    fn test_compute_anti_afk_nudge_left_edge() {
+        assert_eq!(
+            compute_anti_afk_nudge(Some((0, 300)), 1920, 1080),
+            Some(((1, 300), (0, 300)))
+        );
+    }
+
+    #[test]
+    fn test_compute_anti_afk_nudge_center_fallback() {
+        assert_eq!(
+            compute_anti_afk_nudge(None, 1920, 1080),
+            Some(((959, 540), (960, 540)))
+        );
+    }
+
+    #[test]
+    fn test_compute_anti_afk_nudge_clamps_after_resize() {
+        assert_eq!(
+            compute_anti_afk_nudge(Some((3000, 2000)), 1280, 720),
+            Some(((1278, 719), (1279, 719)))
+        );
+    }
+
+    #[test]
+    fn test_compute_anti_afk_nudge_tiny_surface_returns_none() {
+        assert_eq!(compute_anti_afk_nudge(Some((0, 0)), 1, 100), None);
+        assert_eq!(compute_anti_afk_nudge(Some((0, 0)), 100, 0), None);
+    }
+
+    #[test]
+    fn test_update_mouse_button_state() {
+        let mut down_count = 0;
+        update_mouse_button_state(PointerFlags::MOVE, &mut down_count);
+        assert_eq!(down_count, 0);
+
+        update_mouse_button_state(PointerFlags::LEFT_BUTTON | PointerFlags::DOWN, &mut down_count);
+        assert_eq!(down_count, 1);
+
+        update_mouse_button_state(PointerFlags::RIGHT_BUTTON | PointerFlags::DOWN, &mut down_count);
+        assert_eq!(down_count, 2);
+
+        update_mouse_button_state(PointerFlags::LEFT_BUTTON, &mut down_count);
+        assert_eq!(down_count, 1);
+
+        update_mouse_button_state(PointerFlags::RIGHT_BUTTON, &mut down_count);
+        assert_eq!(down_count, 0);
+
+        // Saturates at zero on unmatched release
+        update_mouse_button_state(PointerFlags::LEFT_BUTTON, &mut down_count);
+        assert_eq!(down_count, 0);
+    }
 }

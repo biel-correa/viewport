@@ -47,6 +47,9 @@ pub struct SessionHandle {
     pub is_detached: bool,
     /// Indicates if the session view is currently in fullscreen mode.
     pub is_fullscreen: bool,
+    /// Indicates if per-session Anti-AFK cursor nudging is enabled.
+    pub anti_afk: bool,
+    anti_afk_tx: watch::Sender<bool>,
     pub framebuffer: Arc<RwLock<SharedFrameBuffer>>,
     pub input_tx: Option<mpsc::Sender<FastPathInputEvent>>,
     pub resize_tx: Option<mpsc::Sender<(u16, u16)>>,
@@ -58,12 +61,15 @@ impl SessionHandle {
     pub fn new(id: SessionId, config: RdpConfig) -> Self {
         let width = config.desktop_width;
         let height = config.desktop_height;
+        let (anti_afk_tx, _) = watch::channel(false);
         Self {
             id,
             config,
             status: SessionStatus::Disconnected,
             is_detached: false,
             is_fullscreen: false,
+            anti_afk: false,
+            anti_afk_tx,
             framebuffer: Arc::new(RwLock::new(SharedFrameBuffer::new(width, height))),
             input_tx: None,
             resize_tx: None,
@@ -143,14 +149,25 @@ impl SessionManager {
         }
     }
 
+    pub async fn set_anti_afk(&self, id: SessionId, enabled: bool) -> bool {
+        let mut map = self.sessions.write().await;
+        if let Some(handle) = map.get_mut(&id) {
+            handle.anti_afk = enabled;
+            let _ = handle.anti_afk_tx.send(enabled);
+            true
+        } else {
+            false
+        }
+    }
+
     pub async fn connect(&self, id: SessionId) {
         self.stop_session_task(id).await;
 
-        let config = {
+        let (config, anti_afk_rx) = {
             let mut map = self.sessions.write().await;
             if let Some(handle) = map.get_mut(&id) {
                 handle.status = SessionStatus::Connecting;
-                handle.config.clone()
+                (handle.config.clone(), handle.anti_afk_tx.subscribe())
             } else {
                 return;
             }
@@ -177,7 +194,10 @@ impl SessionManager {
         // Spawn connection and protocol engine task
         let task = tokio::spawn(async move {
             info!("Starting session task for {}", id);
-            if let Err(e) = session.run(input_rx, resize_rx, shutdown_rx, event_tx).await {
+            if let Err(e) = session
+                .run(input_rx, resize_rx, shutdown_rx, anti_afk_rx, event_tx)
+                .await
+            {
                 error!("Session {} error: {:?}", id, e);
                 let mut map = sessions_clone.write().await;
                 if let Some(h) = map.get_mut(&id) {
@@ -356,5 +376,34 @@ mod tests {
 
         assert!(completed.load(Ordering::SeqCst));
         assert!(!manager.tasks.read().await.contains_key(&id));
+    }
+
+    #[tokio::test]
+    async fn test_set_anti_afk_updates_handle_and_notifies_subscriber() {
+        let manager = SessionManager::new();
+        let config = RdpConfig::new("127.0.0.1", "admin", "secret").with_port(3389);
+        let id = manager.add_session(config).await;
+
+        let mut rx = {
+            let sessions = manager.sessions();
+            let map = sessions.read().await;
+            let handle = map.get(&id).unwrap();
+            assert!(!handle.anti_afk);
+            handle.anti_afk_tx.subscribe()
+        };
+
+        assert!(manager.set_anti_afk(id, true).await);
+        assert!(rx.changed().await.is_ok());
+        assert!(*rx.borrow());
+        {
+            let sessions = manager.sessions();
+            let map = sessions.read().await;
+            assert!(map.get(&id).unwrap().anti_afk);
+        }
+
+        assert!(manager.set_anti_afk(id, false).await);
+        assert!(rx.changed().await.is_ok());
+        assert!(!*rx.borrow());
+        assert!(!manager.set_anti_afk(SessionId(9999), true).await);
     }
 }

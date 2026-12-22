@@ -14,6 +14,7 @@ export function getDomRefs() {
     telemetryPing: document.getElementById('telemetry-ping'),
     detachedTelemetryLabel: document.getElementById('detached-telemetry-label'),
     detachedSessionLabel: document.getElementById('detached-session-label'),
+    detachedTitle: document.querySelector('.detached-title'),
 
     dashboardView: document.getElementById('dashboard-view'),
     sessionView: document.getElementById('session-view'),
@@ -84,6 +85,8 @@ export function getDomRefs() {
     ctxTabTitle: document.getElementById('ctx-tab-title'),
     ctxTabQuality: document.getElementById('ctx-tab-quality'),
     ctxCadBtn: document.getElementById('ctx-cad-btn'),
+    ctxAntiAfkBtn: document.getElementById('ctx-anti-afk-btn'),
+    ctxAntiAfkState: document.getElementById('ctx-anti-afk-state'),
     ctxDetachBtn: document.getElementById('ctx-detach-btn'),
     ctxFullscreenBtn: document.getElementById('ctx-fullscreen-btn'),
     ctxDisconnectBtn: document.getElementById('ctx-disconnect-btn'),

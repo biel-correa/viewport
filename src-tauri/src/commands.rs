@@ -46,6 +46,7 @@ pub struct SessionDto {
     pub status: String,
     pub is_detached: bool,
     pub is_fullscreen: bool,
+    pub anti_afk: bool,
 }
 
 #[tauri::command]
@@ -89,6 +90,7 @@ pub async fn connect_session(
         status: "Connecting...".to_string(),
         is_detached: false,
         is_fullscreen: false,
+        anti_afk: false,
     })
 }
 
@@ -135,6 +137,7 @@ pub async fn list_sessions(state: State<'_, AppState>) -> Result<Vec<SessionDto>
             status: h.status.to_string(),
             is_detached: h.is_detached,
             is_fullscreen: h.is_fullscreen,
+            anti_afk: h.anti_afk,
         })
         .collect();
 
@@ -275,6 +278,25 @@ pub async fn probe_tcp_port(host: String, port: u16) -> Result<bool, String> {
     {
         Ok(Ok(_stream)) => Ok(true),
         _ => Ok(false),
+    }
+}
+
+#[tauri::command]
+pub async fn set_anti_afk(
+    session_id: u64,
+    enabled: bool,
+    state: State<'_, AppState>,
+) -> Result<bool, String> {
+    let id = SessionId(session_id);
+    if state.session_manager.set_anti_afk(id, enabled).await {
+        info!(
+            "Anti-AFK {} for {}",
+            if enabled { "enabled" } else { "disabled" },
+            id
+        );
+        Ok(enabled)
+    } else {
+        Err(format!("Session {} not found", id))
     }
 }
 

@@ -108,6 +108,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       keyMap: detachedKeyMap,
       status: 'connected',
       isDetached: false,
+      antiAfk: params.get('antiAfk') === '1',
       fps: 60
     };
 

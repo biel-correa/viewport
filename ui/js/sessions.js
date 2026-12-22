@@ -24,6 +24,14 @@ export function createSessionController({ state, dom, onEditFromError }) {
     if (dom.ctxTabQuality) {
       dom.ctxTabQuality.textContent = `${(tab.resolution || '1920x1080').replace('x', '×')} • ${tab.scale || '1x FHD'}`;
     }
+    if (dom.ctxAntiAfkBtn) {
+      const enabled = Boolean(tab.antiAfk);
+      dom.ctxAntiAfkBtn.setAttribute('aria-checked', String(enabled));
+      dom.ctxAntiAfkBtn.classList.toggle('active', enabled);
+    }
+    if (dom.ctxAntiAfkState) {
+      dom.ctxAntiAfkState.textContent = tab.antiAfk ? 'ON' : 'OFF';
+    }
 
     dom.tabContextMenu.classList.remove('hidden');
     const rect = dom.tabContextMenu.getBoundingClientRect();
@@ -145,9 +153,14 @@ export function createSessionController({ state, dom, onEditFromError }) {
         `
           : '';
 
+      const afkBadgeHtml =
+        tab.type === 'session' && tab.antiAfk
+          ? '<span class="tab-afk-badge" title="Anti-AFK active">AFK</span>'
+          : '';
       tabEl.innerHTML = `
         <span class="status-dot ${dotClass}"></span>
         <span class="tab-title ${tab.type === 'session' ? 'mono' : ''}">${escapeHtml(tab.title)}</span>
+        ${afkBadgeHtml}
         ${actionsHtml}
       `;
 
@@ -379,6 +392,7 @@ export function createSessionController({ state, dom, onEditFromError }) {
       wakeOnConnect,
       status: 'connecting',
       isDetached: false,
+      antiAfk: false,
       errorMessage: null,
       fps: 60
     };
@@ -440,6 +454,7 @@ export function createSessionController({ state, dom, onEditFromError }) {
         user: activeTab.user,
         resolution: activeTab.resolution || '1920x1080',
         scale: activeTab.scale || '1x FHD',
+        antiAfk: activeTab.antiAfk ? '1' : '0',
         keyMap: activeTab.keyMap ? JSON.stringify(activeTab.keyMap) : ''
       }).toString();
 
@@ -538,6 +553,7 @@ export function createSessionController({ state, dom, onEditFromError }) {
               scale: '1x FHD',
               status: 'connecting',
               isDetached: bs.is_detached,
+              antiAfk: Boolean(bs.anti_afk),
               errorMessage: null,
               fps: 60
             };
@@ -556,6 +572,12 @@ export function createSessionController({ state, dom, onEditFromError }) {
             if (!tab.isDetached) {
               activateTab(tab.id);
             }
+          }
+
+          const nextAntiAfk = Boolean(bs.anti_afk);
+          if (Boolean(tab.antiAfk) !== nextAntiAfk) {
+            tab.antiAfk = nextAntiAfk;
+            changed = true;
           }
 
           let nextStatus = 'connecting';
@@ -687,6 +709,40 @@ export function createSessionController({ state, dom, onEditFromError }) {
       closeTabContextMenu();
       if (targetId && targetId !== state.activeTabId) activateTab(targetId);
       if (state.activeStream) state.activeStream.sendCtrlAltDel();
+    });
+  }
+
+  if (dom.ctxAntiAfkBtn) {
+    dom.ctxAntiAfkBtn.addEventListener('click', async () => {
+      const targetId = contextMenuTabId || state.activeTabId;
+      const tab = state.tabs.find((t) => t.id === targetId);
+      closeTabContextMenu();
+      if (!tab || tab.type !== 'session') return;
+
+      const next = !Boolean(tab.antiAfk);
+      if (isTauri && tab.backendSessionId) {
+        try {
+          await invoke('set_anti_afk', {
+            sessionId: Number(tab.backendSessionId),
+            enabled: next
+          });
+        } catch (err) {
+          console.warn('Failed to toggle Anti-AFK:', err);
+          return;
+        }
+      }
+      tab.antiAfk = next;
+      renderTabs();
+    });
+  }
+
+  if (dom.detachedTitle) {
+    dom.detachedTitle.addEventListener('contextmenu', (e) => {
+      const activeTab = state.tabs.find((t) => t.id === state.activeTabId);
+      if (!activeTab || activeTab.type !== 'session') return;
+      e.preventDefault();
+      e.stopPropagation();
+      openTabContextMenu(activeTab, e.clientX, e.clientY);
     });
   }
 

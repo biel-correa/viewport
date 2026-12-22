@@ -13,8 +13,8 @@ mod updater;
 
 use commands::{
     connect_session, detach_tab, detect_mac_address, disconnect_session, dock_tab, get_stream_port,
-    list_sessions, probe_tcp_port, reconnect_session, start_window_drag, toggle_fullscreen,
-    toggle_maximize, wake_on_lan, AppState,
+    list_sessions, probe_tcp_port, reconnect_session, set_anti_afk, start_window_drag,
+    toggle_fullscreen, toggle_maximize, wake_on_lan, AppState,
 };
 use stream_server::StreamServer;
 
@@ -99,6 +99,7 @@ pub fn run() {
             list_sessions,
             detach_tab,
             dock_tab,
+            set_anti_afk,
             toggle_fullscreen,
             start_window_drag,
             toggle_maximize,
